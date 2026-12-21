@@ -238,6 +238,18 @@ describe('receiver telegram path', () => {
 });
 
 describe('receiver', () => {
+  it.each(['webhook', 'loop'])('sets Content-Length to zero on the empty %s response', async (channel) => {
+    const { receiver } = await start();
+
+    receiver.expect('run-1');
+
+    const response = await post(receiver, channel, 'about run-1');
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-length')).toBe('0');
+    expect(await response.text()).toBe('');
+  });
+
   it('expect then POST resolves wait', async () => {
     const { receiver } = await start();
 
@@ -361,6 +373,7 @@ describe('receiver', () => {
       body: 'run-1' });
 
     expect(response.status).toBe(404);
+    expect(response.headers.get('content-length')).toBe('0');
     expect(await response.text()).toBe('');
     expect((await fetch(url(receiver, `/hooks/probe/${SECRET}`))).status).toBe(200);
   });
