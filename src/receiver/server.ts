@@ -206,6 +206,8 @@ async function readBody(req: IncomingMessage, limit: number): Promise<string | u
  * @param status HTTP status.
  */
 function sendEmpty(res: ServerResponse, status: number): void {
+  // Traefik's buffering middleware treats an empty chunked response as a read error.
+  res.setHeader('content-length', '0');
   res.writeHead(status);
   res.end();
 }
