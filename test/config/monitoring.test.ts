@@ -87,6 +87,7 @@ describe('monitoring configuration', () => {
       newProject: { intervalMs: 86_400_000,
         tokenTimeoutMs: 180_000 },
       sourcemaps: { intervalMs: 3_600_000,
+        initialDelayMs: 1000,
         releaseSaveTimeoutMs: 60_000 },
       sentryEnvelope: { intervalMs: 3_600_000 },
       telegramDelivery: { intervalMs: 3_600_000,
@@ -101,12 +102,14 @@ describe('monitoring configuration', () => {
     const { scenarios } = expectOk(loadConfig(validEnv({ NEW_PROJECT_INTERVAL_MS: '90000000',
       NEW_PROJECT_TOKEN_TIMEOUT_MS: '1000',
       SOURCEMAPS_INTERVAL_MS: '4000000',
+      RELEASE_INITIAL_DELAY_MS: '250',
       RELEASE_SAVE_TIMEOUT_MS: '2000',
       SENTRY_ENVELOPE_INTERVAL_MS: '5000000' }))).config;
 
     expect(scenarios).toEqual({ newProject: { intervalMs: 90_000_000,
       tokenTimeoutMs: 1000 },
     sourcemaps: { intervalMs: 4_000_000,
+      initialDelayMs: 250,
       releaseSaveTimeoutMs: 2000 },
     sentryEnvelope: { intervalMs: 5_000_000 },
     telegramDelivery: { intervalMs: 3_600_000,
@@ -114,6 +117,12 @@ describe('monitoring configuration', () => {
       apiUrl: 'https://api.telegram.org',
       deliveryTimeoutMs: 120_000,
       probeTimeoutMs: 30_000 } });
+  });
+
+  it.each(['-1', '1.5', 'soon', '2000', '2001'])('rejects a release delay of %s ms with a 2000 ms timeout', (delay) => {
+    expect(messagesOf({ SCENARIOS: 'sourcemaps',
+      RELEASE_INITIAL_DELAY_MS: delay,
+      RELEASE_SAVE_TIMEOUT_MS: '2000' }, 'RELEASE_INITIAL_DELAY_MS')).toHaveLength(1);
   });
 
   it('rejects zero and text in the variables of the scenarios', () => {
