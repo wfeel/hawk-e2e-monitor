@@ -171,7 +171,9 @@ export interface ScenariosConfig {
   sourcemaps: {
     /** Time between the starts of two runs. */
     intervalMs: number;
-    /** Time Hawk may take to save the uploaded release. */
+    /** Wait before the first release lookup, or zero to query immediately. */
+    initialDelayMs: number;
+    /** Time Hawk may take to save the uploaded release, including the initial delay. */
     releaseSaveTimeoutMs: number;
   };
   /** Scenario `sentry-envelope`. */
@@ -530,6 +532,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, op
         newProject: { intervalMs: values.NEW_PROJECT_INTERVAL_MS,
           tokenTimeoutMs: values.NEW_PROJECT_TOKEN_TIMEOUT_MS },
         sourcemaps: { intervalMs: values.SOURCEMAPS_INTERVAL_MS,
+          initialDelayMs: values.RELEASE_INITIAL_DELAY_MS,
           releaseSaveTimeoutMs: values.RELEASE_SAVE_TIMEOUT_MS },
         sentryEnvelope: { intervalMs: values.SENTRY_ENVELOPE_INTERVAL_MS },
         telegramDelivery: {

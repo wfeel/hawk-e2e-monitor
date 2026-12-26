@@ -1,13 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HawkApi } from '../../../src/clients/hawk-api.js';
 import type { RunResult, StageName, StageResult } from '../../../src/engine/result.js';
+import { runStage } from '../../../src/engine/stages.js';
 import { CheckError } from '../../../src/errors/taxonomy.js';
+import { buildSourceMap } from '../../../src/scenarios/sourcemaps/map.js';
 import { runSourcemaps } from '../../../src/scenarios/sourcemaps/run.js';
+import { releaseSavedStage } from '../../../src/scenarios/sourcemaps/stages.js';
+import { createFakeClock } from '../../support/fake-clock.js';
+import type { FakeClock } from '../../support/fake-clock.js';
 import { startFakeHawk } from '../../support/fake-hawk/index.js';
 import type { FakeHawk } from '../../support/fake-hawk/index.js';
-import { createTestDeps } from '../../support/scenario.js';
+import { createTestDeps, createTestScenario } from '../../support/scenario.js';
 import type { TestDepsOptions } from '../../support/scenario.js';
 
 let hawk: FakeHawk;
+
+const SHORT_RELEASE_WAIT = { RELEASE_INITIAL_DELAY_MS: '0',
+  RELEASE_SAVE_TIMEOUT_MS: '400' };
 
 beforeEach(async () => {
   hawk = await startFakeHawk();
@@ -25,7 +34,6 @@ afterEach(async () => {
 async function run(options: TestDepsOptions = {}): Promise<RunResult> {
   const { deps } = createTestDeps(hawk, { ...options,
     env: { SCENARIOS: 'sourcemaps',
-      RELEASE_SAVE_TIMEOUT_MS: '600',
       ...options.env } });
 
   return runSourcemaps(deps, { sequence: 1 });
@@ -47,10 +55,93 @@ function stageOf(result: RunResult, name: StageName): StageResult {
   return found;
 }
 
+describe('the first release lookup', () => {
+  const lookup = vi.fn<HawkApi['releaseDetails']>();
+  let clock: FakeClock;
+  let controller: AbortController;
+
+  beforeEach(() => {
+    clock = createFakeClock();
+    controller = new AbortController();
+    lookup.mockReset();
+  });
+
+  /**
+   * Run the save stage with a controlled clock.
+   * @param env Overrides for the release timers.
+   * @returns The pending stage result.
+   */
+  function start(env: Record<string, string> = {}): Promise<StageResult> {
+    const { context, config, plan, api } = createTestScenario(hawk, { clock,
+      env: { SCENARIOS: 'sourcemaps',
+        ...env } });
+    const built = buildSourceMap(plan.runId);
+    const release = `e2e-fake-${plan.runId}`;
+
+    lookup.mockResolvedValue({ release,
+      files: [{ originFileName: built.fileName,
+        mapFileName: `${built.fileName}.map` }] });
+
+    return runStage(releaseSavedStage(config.scenarios.sourcemaps.releaseSaveTimeoutMs), { ...context,
+      built,
+      release,
+      api: { ...api,
+        releaseDetails: lookup } }, { clock,
+      runSignal: controller.signal });
+  }
+
+  it('gives the worker one second before the first query', async () => {
+    const result = start();
+
+    await clock.advance(999);
+    expect(lookup).not.toHaveBeenCalled();
+    await clock.advance(1);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(await result).toMatchObject({ status: 'ok',
+      details: { attempts: 1 } });
+  });
+
+  it('queries immediately when the delay is disabled', async () => {
+    const result = start({ RELEASE_INITIAL_DELAY_MS: '0' });
+
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await clock.advance(0);
+    expect((await result).status).toBe('ok');
+  });
+
+  it('cancels the delay without querying Hawk', async () => {
+    const result = start();
+
+    await clock.advance(500);
+    controller.abort();
+    expect(await result).toMatchObject({ status: 'failed',
+      errorClass: 'run_timeout' });
+    expect(lookup).not.toHaveBeenCalled();
+    expect(clock.pending()).toBe(0);
+  });
+
+  it('includes the initial delay in the save deadline and the reported wait', async () => {
+    const result = start({ RELEASE_INITIAL_DELAY_MS: '250' });
+
+    lookup.mockResolvedValue(null);
+    await clock.advance(249);
+    expect(lookup).not.toHaveBeenCalled();
+    await clock.advance(1);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await clock.advance(59_750);
+    expect(await result).toMatchObject({ errorClass: 'release_not_saved',
+      durationMs: 60_000,
+      details: { waitedMs: 60_000 } });
+  });
+});
+
 describe('a healthy run', () => {
   it('uploads a release, waits until it is saved, sends the event of that release and finds it mapped', async () => {
+    hawk.collector.knobs.releaseSaveDelayMs = 250;
+
     const result = await run();
 
+    expect(stageOf(result, 'release_saved').details?.attempts).toBe(1);
     expect(result).toMatchObject({ status: 'ok',
       scenario: 'sourcemaps',
       catcherType: 'errors/javascript' });
@@ -89,7 +180,7 @@ describe('a healthy run', () => {
   it('waits for a release that the worker saves late', async () => {
     hawk.collector.knobs.releaseSaveDelayMs = 250;
 
-    const result = await run();
+    const result = await run({ env: { RELEASE_INITIAL_DELAY_MS: '50' } });
 
     expect(result.status).toBe('ok');
     expect(stageOf(result, 'release_saved').details?.attempts).toBeGreaterThan(1);
@@ -141,7 +232,7 @@ describe('failures', () => {
   it('a release that never shows is release_not_saved after the time of the stage', async () => {
     hawk.collector.knobs.dropReleases = true;
 
-    const result = await run({ env: { RELEASE_SAVE_TIMEOUT_MS: '400' } });
+    const result = await run({ env: SHORT_RELEASE_WAIT });
 
     expect(result).toMatchObject({ status: 'failed',
       failedStage: 'release_saved',
@@ -154,7 +245,7 @@ describe('failures', () => {
     hawk.collector.knobs.releaseReply = { status: 502,
       body: 'Bad Gateway' };
 
-    const result = await run({ env: { RELEASE_SAVE_TIMEOUT_MS: '400' } });
+    const result = await run({ env: SHORT_RELEASE_WAIT });
 
     expect(result).toMatchObject({ status: 'failed',
       failedStage: 'release_uploaded',
@@ -168,7 +259,7 @@ describe('failures', () => {
 
   it('a release without the file of the map is release_not_saved too', async () => {
     const { deps } = createTestDeps(hawk, { env: { SCENARIOS: 'sourcemaps',
-      RELEASE_SAVE_TIMEOUT_MS: '400' } });
+      ...SHORT_RELEASE_WAIT } });
     const result = await runSourcemaps({ ...deps,
       api: { ...deps.api,
         releaseDetails: async (_projectId, release) => Promise.resolve({ release,
@@ -180,7 +271,7 @@ describe('failures', () => {
 
   it('an API that cannot answer while the release is awaited is its own failure', async () => {
     const { deps } = createTestDeps(hawk, { env: { SCENARIOS: 'sourcemaps',
-      RELEASE_SAVE_TIMEOUT_MS: '400' } });
+      ...SHORT_RELEASE_WAIT } });
     const result = await runSourcemaps({ ...deps,
       api: { ...deps.api,
         releaseDetails: async () => Promise.reject(new CheckError('api_unavailable', { code: 'ECONNRESET' })) } }, { sequence: 1 });

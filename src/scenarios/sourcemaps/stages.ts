@@ -148,6 +148,14 @@ export function releaseSavedStage(timeoutMs: number): StageSpec<SourcemapsContex
     timeoutMs,
     run: async (context, signal): Promise<StageOutcome> => {
       const { api, built, clock, config, release } = context;
+      const startedAtMs = clock.monotonicMs();
+      const { initialDelayMs } = config.scenarios.sourcemaps;
+
+      // Hawk reports a missing release as an API error while the worker is still saving it.
+      if (initialDelayMs > 0) {
+        await clock.sleep(initialDelayMs, signal);
+      }
+
       let known = false;
       const poll = await pollUntil<true>(async (probeSignal) => {
         const details = await api.releaseDetails(config.hawk.projectId, release, probeSignal);
@@ -175,7 +183,7 @@ export function releaseSavedStage(timeoutMs: number): StageSpec<SourcemapsContex
             errors: poll.errors } };
       }
 
-      const waitedMs = Math.round(clock.monotonicMs() - poll.startedAtMs);
+      const waitedMs = Math.round(clock.monotonicMs() - startedAtMs);
 
       return { status: 'failed',
         error: new CheckError('release_not_saved', { waitedMs,

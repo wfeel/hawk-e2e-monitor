@@ -120,6 +120,7 @@ describe('loadConfig', () => {
         newProject: { intervalMs: 86_400_000,
           tokenTimeoutMs: 180_000 },
         sourcemaps: { intervalMs: 3_600_000,
+          initialDelayMs: 1000,
           releaseSaveTimeoutMs: 60_000 },
         sentryEnvelope: { intervalMs: 3_600_000 },
         telegramDelivery: { intervalMs: 3_600_000,
